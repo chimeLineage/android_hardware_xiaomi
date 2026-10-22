@@ -12,15 +12,10 @@
 #include "util/Util.h"
 
 #include <android-base/logging.h>
-
-#include <algorithm>
 #include <android-base/properties.h>
 #include <android-base/strings.h>
 
-using ::android::base::GetProperty;
-using ::android::base::Join;
 using ::android::base::SetProperty;
-using ::android::base::Split;
 
 namespace aidl::android::hardware::biometrics::fingerprint {
 
@@ -40,17 +35,7 @@ typedef struct fingerprint_hal {
 static const fingerprint_hal_t kModules[] = {
         {"fortsense"},  {"fpc"},         {"fpc_fod"}, {"goodix"}, {"goodix:gf_fingerprint"},
         {"goodix_fod"}, {"goodix_fod6"}, {"jiiov"},   {"silead"}, {"syna"},
-        {"focal:focal_fingerprint"},
 };
-
-// A vendor module can take the whole process down while probing a missing or broken
-// sensor (FPC does on a POCO M3 with a dead sensor: SIGSEGV right after loading its
-// trustlet). The module being probed is recorded first; if the process dies there, the
-// next start finds the record, adds the module to the bad list and never tries it again.
-// A dead sensor then ends in "no fingerprint" instead of a crash loop.
-// To retry every module (e.g. after replacing the sensor): setprop persist.vendor.sys.fp.bad ""
-constexpr char kProbeProp[] = "persist.vendor.sys.fp.probe";
-constexpr char kBadProp[] = "persist.vendor.sys.fp.bad";
 
 }  // namespace
 
@@ -63,25 +48,7 @@ Fingerprint::Fingerprint(std::shared_ptr<FingerprintConfig> config) : mConfig(st
     if (mDevice) {
         ALOGI("fingerprint HAL already opened");
     } else {
-        std::vector<std::string> bad;
-        for (auto& m : Split(GetProperty(kBadProp, ""), ",")) {
-            if (!m.empty()) bad.push_back(m);
-        }
-        std::string crashed = GetProperty(kProbeProp, "");
-        if (!crashed.empty()) {
-            ALOGE("Fingerprint module %s crashed while probing, not trying it again",
-                  crashed.c_str());
-            bad.push_back(crashed);
-            SetProperty(kBadProp, Join(bad, ","));
-            SetProperty(kProbeProp, "");
-        }
-
         for (auto& [module] : kModules) {
-            if (std::find(bad.begin(), bad.end(), module) != bad.end()) {
-                ALOGW("Skipping fingerprint module %s: it crashed while probing before",
-                      module);
-                continue;
-            }
             std::string class_name;
             std::string class_module_id;
 
@@ -95,9 +62,7 @@ Fingerprint::Fingerprint(std::shared_ptr<FingerprintConfig> config) : mConfig(st
                 class_module_id = FINGERPRINT_HARDWARE_MODULE_ID;
             }
 
-            SetProperty(kProbeProp, module);
             mDevice = openFingerprintHal(class_name.c_str(), class_module_id.c_str());
-            SetProperty(kProbeProp, "");
             if (!mDevice) {
                 ALOGE("Can't open HAL module, class: %s, module_id: %s", class_name.c_str(),
                       class_module_id.c_str());
@@ -245,12 +210,6 @@ void Fingerprint::notify(const fingerprint_msg_t* msg) {
 }
 
 ndk::ScopedAStatus Fingerprint::getSensorProps(std::vector<SensorProps>* out) {
-    if (!mDevice) {
-        // No module opened: report no sensor, so the framework hides fingerprint
-        // instead of opening sessions on a null device.
-        out->clear();
-        return ndk::ScopedAStatus::ok();
-    }
     std::vector<common::ComponentInfo> componentInfo = {
             {HW_COMPONENT_ID, HW_VERSION, FW_VERSION, SERIAL_NUMBER, "" /* softwareVersion */},
             {SW_COMPONENT_ID, "" /* hardwareVersion */, "" /* firmwareVersion */,
@@ -284,9 +243,6 @@ ndk::ScopedAStatus Fingerprint::createSession(int32_t /*sensorId*/, int32_t user
                                               const std::shared_ptr<ISessionCallback>& cb,
                                               std::shared_ptr<ISession>* out) {
     CHECK(mSession == nullptr || mSession->isClosed()) << "Open session already exists!";
-    if (!mDevice) {
-        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
-    }
 
     mSession = SharedRefBase::make<Session>(mDevice, mUdfpsHandler, userId, cb, mLockoutTracker);
     *out = mSession;
