@@ -48,6 +48,10 @@ Fingerprint::Fingerprint(std::shared_ptr<FingerprintConfig> config) : mConfig(st
     if (mDevice) {
         ALOGI("fingerprint HAL already opened");
     } else {
+        // FPC's module reads this and gives up before loading its trustlet while it
+        // still says "none" from a start where no module opened (a sensor replaced on
+        // a POCO M3): every start probes from an empty value.
+        SetProperty("persist.vendor.sys.fp.vendor", "");
         for (auto& [module] : kModules) {
             std::string class_name;
             std::string class_module_id;
